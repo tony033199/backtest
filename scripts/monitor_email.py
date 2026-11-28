@@ -88,7 +88,7 @@ def refresh_moneydj(data_dir):
 
 
 KGI = "https://kgiweb.moneydj.com/b2brwdCommon/jsondata/"
-KGI_MARGIN = KGI + "32/06/4a/twstockdata.xdjjson?x=afterHours-market0002-1&b=d&c=61"
+KGI_MARGIN = KGI + "32/06/4a/twstockdata.xdjjson?x=afterHours-market0002-1&b=d&c=300"
 KGI_PB = KGI + "3d/cc/73/twstockdata.xdjjson?x=afterhours-market0005&b=m&c=240"
 
 
