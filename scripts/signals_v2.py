@@ -4,6 +4,7 @@ Import this from a script started as: python -I <script> <data_dir> <vendor_dir>
 (03_run_event_study.py reads the vendor directory from sys.argv[2] when it is loaded.)
 """
 import importlib.util
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -23,13 +24,37 @@ COOLDOWN = 250
 WANTGOO_START = v1.WANTGOO_START
 
 
-def build_table(data_dir):
-    """Return every input series plus the day-by-day v1 and v2 rule results."""
+KGI_PB_FILE = "kgi_pb.json"
+
+
+def kgi_daily_pb(data_dir, twii):
+    """Daily market P/B from KGI's monthly table: each day's index over that month's book value per index point.
+
+    KGI gives, per month, the month-end index (or the latest close for the current month) and the P/B at
+    that close, so index / P/B is the book value behind the index. KGI revises a month's book value for
+    about six months after it ends, so older months carry figures that were not yet known at the time.
+    """
+    rows = json.load(open(os.path.join(data_dir, KGI_PB_FILE), encoding="utf-8"))
+    book = {pd.Period(r["month"], "M"): r["index"] / r["pb"] for r in rows if r["pb"]}
+    per_day = pd.Series([book.get(p) for p in twii.index.to_period("M")], index=twii.index, dtype=float)
+    return (twii / per_day).dropna()
+
+
+def build_table(data_dir, pb_source="twse"):
+    """Return every input series plus the day-by-day v1 and v2 rule results.
+
+    pb_source "twse" reads the TWSE monthly reports in data_dir/twse_pb (the research data);
+    "kgi" reads data_dir/kgi_pb.json (the nightly scan).
+    """
     prices, audit = load_0050(data_dir)
     twii = load_twii(data_dir)
     dates = prices.index
-    reports, no_row = v1.parse_market_pb(data_dir)
-    pb_series = v1.daily_pb(reports, twii)
+    if pb_source == "kgi":
+        reports, no_row = {}, []
+        pb_series = kgi_daily_pb(data_dir, twii)
+    else:
+        reports, no_row = v1.parse_market_pb(data_dir)
+        pb_series = v1.daily_pb(reports, twii)
     rank10 = pd.Series(v1.rolling_rank(pb_series.values, 2520, 756), index=pb_series.index)
     rank3 = pd.Series(v1.rolling_rank(pb_series.values, WINDOW, WINDOW), index=pb_series.index)
     roll = pb_series.rolling(WINDOW, min_periods=WINDOW)

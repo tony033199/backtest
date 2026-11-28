@@ -15,8 +15,6 @@ import shutil
 import sys
 import traceback
 import urllib.request
-import zipfile
-from io import BytesIO
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -89,22 +87,48 @@ def refresh_moneydj(data_dir):
     write_atomic(path, text.encode("latin-1"))
 
 
-def refresh_pb(data_dir, today):
-    folder = os.path.join(data_dir, "twse_pb")
-    last = max(name[:6] for name in os.listdir(folder) if name.endswith(".zip"))
-    year, month = int(last[:4]), int(last[4:])
-    while True:
-        month += 1
-        if month > 12:
-            year, month = year + 1, 1
-        if (year, month) >= (today.year, today.month):
-            return
-        stamp = f"{year}{month:02d}"
-        blob = fetch(f"https://www.twse.com.tw/staticFiles/inspection/inspection/04/001/{stamp}_C04001.zip")
-        if blob[:2] != b"PK":
-            return  # not published yet
-        zipfile.ZipFile(BytesIO(blob))
-        write_atomic(os.path.join(folder, stamp + ".zip"), blob)
+KGI = "https://kgiweb.moneydj.com/b2brwdCommon/jsondata/"
+KGI_MARGIN = KGI + "32/06/4a/twstockdata.xdjjson?x=afterHours-market0002-1&b=d&c=61"
+KGI_PB = KGI + "3d/cc/73/twstockdata.xdjjson?x=afterhours-market0005&b=m&c=240"
+
+
+def kgi_rows(url):
+    result = json.loads(fetch(url))["ResultSet"]
+    if result.get("StatusCode") != 0 or not result.get("Result"):
+        raise ValueError("empty KGI response")
+    return result["Result"]
+
+
+def refresh_kgi_pb(data_dir):
+    """KGI's market P/B table (the same data as the 大盤PB比 page on kgi.com.tw), about 20 years of months."""
+    rows = []
+    for r in kgi_rows(KGI_PB):
+        pb = float(r["V3"]) if r["V3"] else None
+        rows.append({"month": r["V1"][:7].replace("/", "-"), "index": float(r["V2"]), "pb": pb, "updated": r["V4"]})
+    rows.sort(key=lambda row: row["month"])
+    if len(rows) < 60 or not rows[-1]["pb"]:
+        raise ValueError("KGI P/B table incomplete")
+    write_atomic(os.path.join(data_dir, "kgi_pb.json"), json.dumps(rows, ensure_ascii=False, indent=0).encode("utf-8"))
+
+
+def refresh_kgi_margin(data_dir):
+    """Fill the days WantGoo has not published with KGI's market margin ratio. Returns the days filled.
+
+    KGI's figures match WantGoo's to within about 0.3 points, and a WantGoo row always replaces a KGI one.
+    """
+    path = os.path.join(data_dir, "wantgoo_margin.json")
+    stored = {row["date"]: row for row in json.load(open(path, encoding="utf-8"))}
+    filled = []
+    for r in kgi_rows(KGI_MARGIN):
+        day = dt.datetime.strptime(r["V1"], "%Y/%m/%d").date()
+        stamp = int(dt.datetime(day.year, day.month, day.day, tzinfo=TAIPEI).timestamp() * 1000)
+        if stamp in stored and stored[stamp].get("source") != "kgi":
+            continue
+        stored[stamp] = {"date": stamp, "marginRatio": float(r["V6"]) / 100.0, "source": "kgi"}
+        filled.append(day)
+    merged = [stored[key] for key in sorted(stored)]
+    write_atomic(path, json.dumps(merged).encode("utf-8"))
+    return filled
 
 
 def fill_margin_from_twse(data_dir, day):
@@ -175,8 +199,11 @@ def scan(data_dir, seed_dir):
     now = dt.datetime.now(TAIPEI)
     today = now.date()
     notes = []
+    kgi_days = []
+    # KGI margin runs after WantGoo so that it only fills the days WantGoo has not published.
     for label, job in (("Yahoo", lambda: refresh_yahoo(data_dir)), ("玩股網", lambda: refresh_wantgoo(data_dir)),
-                       ("MoneyDJ", lambda: refresh_moneydj(data_dir)), ("證交所P/B", lambda: refresh_pb(data_dir, today))):
+                       ("凱基融資", lambda: kgi_days.extend(refresh_kgi_margin(data_dir))),
+                       ("MoneyDJ", lambda: refresh_moneydj(data_dir)), ("凱基P/B", lambda: refresh_kgi_pb(data_dir))):
         try:
             job()
         except Exception as exc:
@@ -184,12 +211,14 @@ def scan(data_dir, seed_dir):
 
     from signals_v2 import COOLDOWN, build_table, v1  # imported late: it reads sys.argv
 
-    built = build_table(data_dir)
+    built = build_table(data_dir, pb_source="kgi")
     last_day = built.dates[-1].date()
+    if last_day in kgi_days:
+        notes.append("融資維持率取自凱基（玩股網尚未更新）")
     if built.table["mr"].isna().iloc[-1]:
         try:
             if fill_margin_from_twse(data_dir, last_day):
-                built = build_table(data_dir)
+                built = build_table(data_dir, pb_source="kgi")
                 notes.append("融資維持率取自證交所資料自算（玩股網尚未更新）")
         except Exception:  # falls through to the pending state below
             pass

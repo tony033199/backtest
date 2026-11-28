@@ -26,6 +26,8 @@
 ## 注意事項
 
 - `data/` 是報告的依據，每晚掃描不會改到它；掃描只寫 `data_live/` 和 `scans/`。
+- 資料來源：報告的大盤 P/B 用證交所月報（`data/twse_pb/`）；每晚掃描的 P/B 用凱基（`data_live/kgi_pb.json`），
+  融資維持率以玩股網為主，玩股網還沒更新的日子用凱基補上。
 - `data_live/` 每晚都會變動。各台電腦各自更新即可，不需要 commit 回 GitHub；
   如果要 `git pull` 更新程式時遇到衝突，先執行 `git checkout -- data_live` 再 pull。
 - 報告頁面需要連網才能載入 Tailwind 樣式。
