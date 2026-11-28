@@ -8,6 +8,8 @@ scans/
 
 # Packaging leftovers and local tool folders
 *.zip
+# ...but the TWSE monthly P/B reports are research data the reports are built from
+!data/twse_pb/*.zip
 *.tmp
 .claude/
 .agents/
