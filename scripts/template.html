@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0050 Dip-Buying Event Study</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = { theme: { extend: { colors: {
+  page: '#08171E', panel: '#0F2630', line: '#1E3A45', good: '#37F083', assume: '#F2B03C', bad: '#F2643C', ink: '#E6EDF0', faint: '#8FA9B4'
+} } } };
+</script>
+<style>
+  :root { --page:#08171E; --panel:#0F2630; --line:#1E3A45; --good:#37F083; --assume:#F2B03C; --bad:#F2643C; --ink:#E6EDF0; --faint:#8FA9B4; }
+  html, body { background: var(--page); color: var(--ink); font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif; }
+  .term { color: var(--faint); font-size: 13px; line-height: 1.4; }
+  .src { color: var(--faint); font-size: 10.5px; font-weight: 500; margin-left: 4px; letter-spacing: .02em; white-space: nowrap; vertical-align: middle; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .05em; padding: 2px 8px; border-radius: 4px; white-space: nowrap; vertical-align: middle; }
+  .tag-assume { color: #08171E; background: var(--assume); }
+  .tag-good { color: #08171E; background: var(--good); }
+  .tag-bad { color: #08171E; background: var(--bad); }
+  .tag-neutral { color: var(--ink); border: 1px solid var(--faint); padding: 1px 7px; }
+  .assume-mini { color: #08171E; background: var(--assume); font-size: 9.5px; font-weight: 800; padding: 1px 4px; border-radius: 3px; margin-left: 4px; white-space: nowrap; vertical-align: middle; letter-spacing: .03em; }
+  .wts { color: var(--ink); font-size: 15px; margin: 2px 0 14px; }
+  .wts b { color: var(--faint); font-size: 12px; letter-spacing: .08em; font-weight: 700; margin-right: 8px; }
+  table.data { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.data th { text-align: right; font-weight: 600; color: var(--faint); font-size: 12.5px; padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: bottom; }
+  table.data th:first-child, table.data td:first-child { text-align: left; }
+  table.data td { text-align: right; padding: 8px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .pos { color: var(--good); } .neg { color: var(--bad); }
+  svg text { font-family: inherit; }
+  .legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+</style>
+</head>
+<body>
+<div id="app" class="mx-auto px-8 py-6" style="max-width:1920px"></div>
+<script>
+const DATA = __DATA__;
+
+/* ---------- labels and source chips ---------- */
+const SRC = { YF:'Yahoo Finance', TWSE:'TWSE', WG:'WantGoo', MDJ:'MoneyDJ' };
+const src = t => `<span class="src">[${t}]</span>`;
+const A = () => `<span class="assume-mini">ASSUMPTION</span>`;
+const TAG_ASSUME = `<span class="tag tag-assume">ASSUMPTION</span>`;
+const tag = (kind, text) => `<span class="tag tag-${kind}">${text}</span>`;
+const fmtPct = (v, d=1) => v == null ? 'n/a' : `${v >= 0 ? '+' : ''}${(v*100).toFixed(d)}%`;
+const plainPct = (v, d=0) => v == null ? 'n/a' : `${(v*100).toFixed(d)}%`;
+const col = v => v == null ? '' : (v >= 0 ? 'pos' : 'neg');
+const signed = (v, s, d=1) => `<span class="${col(v)}">${fmtPct(v, d)}</span>${src(s)}`;
+const months = d => { const [y,m,dd] = d.split('-'); return `${y}-${m}-${dd}`; };
+
+const ev = DATA.events, st = DATA.tier1_stats, base = DATA.baseline, strict = DATA.tier1_strict, M = DATA.meta, C = DATA.calibration;
+const CALC_Y = 'calc YF';
+
+/* ---------- SVG helpers (hand written, no chart library) ---------- */
+function niceStep(range, count){ const raw = range / count, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
+function axis(minV, maxV, count=5){ let lo = Math.min(0, minV), hi = Math.max(0, maxV); const step = niceStep((hi-lo)||1, count); lo = Math.floor(lo/step)*step; hi = Math.ceil(hi/step)*step; const ticks=[]; for (let v=lo; v<=hi+step/1e6; v+=step) ticks.push(+v.toFixed(8)); return {lo, hi, ticks}; }
+const toT = d => new Date(d + 'T00:00:00Z').getTime();
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
+
+function timeChart(cfg){
+  const w=cfg.w||1160, h=cfg.h||340, L=70, R=24, T=16, B=34;
+  const allY = cfg.series.flatMap(s => s.pts.map(p=>p[1]).filter(v=>v!=null)).concat((cfg.hlines||[]).map(l=>l.y));
+  const ax = axis(Math.min(...allY), cfg.yMax != null ? cfg.yMax : Math.max(...allY), cfg.ticks||5);
+  const tMin = Math.min(...cfg.series.flatMap(s=>s.pts.map(p=>p[0]))), tMax = Math.max(...cfg.series.flatMap(s=>s.pts.map(p=>p[0])));
+  const X = t => L + (t-tMin)/((tMax-tMin)||1)*(w-L-R), Y = v => T + (ax.hi-v)/((ax.hi-ax.lo)||1)*(h-T-B);
+  let g = '';
+  ax.ticks.forEach(v => { g += `<line x1="${L}" x2="${w-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${v===0?'#8FA9B4':'#1E3A45'}" stroke-width="${v===0?1.4:1}"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end" fill="#8FA9B4" font-size="12">${cfg.fmt?cfg.fmt(v):v}</text>`; });
+  for (let y=new Date(tMin).getUTCFullYear()+1; y<=new Date(tMax).getUTCFullYear(); y++){ const t=Date.UTC(y,0,1); if ((y % (cfg.yearStep||1))===0){ g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${h-B}" stroke="#1E3A45"/><text x="${X(t)}" y="${h-B+18}" text-anchor="middle" fill="#8FA9B4" font-size="12">${y}</text>`; } }
+  (cfg.hlines||[]).forEach(l => { g += `<line x1="${L}" x2="${w-R}" y1="${Y(l.y)}" y2="${Y(l.y)}" stroke="${l.color}" stroke-dasharray="6 5" stroke-width="1.3"/><text x="${l.left?L+6:w-R-4}" y="${Y(l.y)+(l.below?15:-5)}" text-anchor="${l.left?'start':'end'}" fill="${l.color}" font-size="12">${esc(l.label)}</text>`; });
+  cfg.series.forEach(s => { let d='', open=false; s.pts.forEach(p => { if (p[1]==null){open=false;return;} d += (open?'L':'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1) + ' '; open=true; }); g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width||1.8}" ${s.dash?`stroke-dasharray="${s.dash}"`:''}/>`; });
+  (cfg.markers||[]).forEach(m => { const x=X(m.t), y=Y(m.y), r=m.r||6; let shape;
+    if (m.shape==='diamond') shape=`<path d="M${x} ${y-r-2}L${x+r+2} ${y}L${x} ${y+r+2}L${x-r-2} ${y}Z"`;
+    else if (m.shape==='triangle') shape=`<path d="M${x} ${y-r-3}L${x+r+3} ${y+r}L${x-r-3} ${y+r}Z"`;
+    else shape=`<circle cx="${x}" cy="${y}" r="${r}"`;
+    g += `${shape} fill="${m.fill}" stroke="#08171E" stroke-width="1.5"><title>${esc(m.title||'')}</title>${m.shape==='circle'||!m.shape?'</circle>':'</path>'}`; });
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(cfg.label||'chart')}">${g}</svg>`;
+}
+
+function barChart(cfg){
+  const w=cfg.w||760, h=cfg.h||300, L=64, R=16, T=26, B=46;
+  const vals = cfg.groups.flatMap(g=>g.values).filter(v=>v!=null);
+  const ax = axis(Math.min(...vals), Math.max(...vals), 5);
+  const Y = v => T + (ax.hi-v)/((ax.hi-ax.lo)||1)*(h-T-B);
+  const band=(w-L-R)/cfg.categories.length, count=cfg.groups.length, bw=Math.min(46,band*0.8/count);
+  let g='';
+  ax.ticks.forEach(v => { g += `<line x1="${L}" x2="${w-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${v===0?'#8FA9B4':'#1E3A45'}" stroke-width="${v===0?1.4:1}"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end" fill="#8FA9B4" font-size="12">${cfg.fmt(v)}</text>`; });
+  cfg.categories.forEach((c,i) => { const cx=L+band*(i+.5);
+    g += `<text x="${cx}" y="${h-B+20}" text-anchor="middle" fill="#E6EDF0" font-size="12.5">${esc(c)}</text>`;
+    cfg.groups.forEach((gr,j) => { const v=gr.values[i], x=cx-count*bw/2+j*bw+2, width=bw-4;
+      if (v==null){ g += `<text x="${x+width/2}" y="${Y(0)-6}" text-anchor="middle" fill="#8FA9B4" font-size="11">n/a</text>`; return; }
+      const top=Math.min(Y(0),Y(v)), ht=Math.abs(Y(v)-Y(0)), fill=gr.colorBySign?(v>=0?'#37F083':'#F2643C'):gr.color;
+      g += `<rect x="${x}" y="${top}" width="${width}" height="${Math.max(ht,1)}" fill="${fill}"><title>${esc(gr.name)}: ${cfg.fmt(v)}</title></rect><text x="${x+width/2}" y="${v>=0?top-6:top+ht+14}" text-anchor="middle" fill="#E6EDF0" font-size="11.5">${cfg.fmt(v)}</text>`; });
+  });
+  (cfg.hlines||[]).forEach(l => { g += `<line x1="${L}" x2="${w-R}" y1="${Y(l.y)}" y2="${Y(l.y)}" stroke="${l.color}" stroke-dasharray="6 5" stroke-width="1.3"/><text x="${w-R}" y="${Y(l.y)-5}" text-anchor="end" fill="${l.color}" font-size="12">${esc(l.label)}</text>`; });
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(cfg.label||'bar chart')}">${g}</svg>`;
+}
+
+function scatter(cfg){
+  const w=cfg.w||520, h=cfg.h||340, L=62, R=16, T=14, B=44;
+  const maxV=Math.max(...cfg.pts.flat()); const ax=axis(0,maxV,5);
+  const X=v=>L+(v-ax.lo)/(ax.hi-ax.lo)*(w-L-R), Y=v=>T+(ax.hi-v)/(ax.hi-ax.lo)*(h-T-B);
+  let g='';
+  ax.ticks.forEach(v=>{ g+=`<line x1="${L}" x2="${w-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#1E3A45"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end" fill="#8FA9B4" font-size="12">${v}%</text><text x="${X(v)}" y="${h-B+18}" text-anchor="middle" fill="#8FA9B4" font-size="12">${v}%</text>`; });
+  g+=`<line x1="${X(ax.lo)}" y1="${Y(ax.lo)}" x2="${X(ax.hi)}" y2="${Y(ax.hi)}" stroke="#8FA9B4" stroke-dasharray="5 5"/>`;
+  cfg.pts.forEach(p=>{ g+=`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3.4" fill="#F2B03C" fill-opacity=".8"/>`; });
+  g+=`<text x="${(w+L-R)/2}" y="${h-6}" text-anchor="middle" fill="#8FA9B4" font-size="12">Our estimate from TWSE data</text><text transform="translate(14 ${(h-B+T)/2}) rotate(-90)" text-anchor="middle" fill="#8FA9B4" font-size="12">WantGoo published value</text>`;
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(cfg.label)}">${g}</svg>`;
+}
+
+/* ---------- layout helpers ---------- */
+const panel = (title, what, body, span='col-span-12', right='') => `
+  <section class="${span} bg-panel border border-line rounded-lg p-6">
+    <div class="flex items-center justify-between gap-4"><h2 class="text-xl font-semibold">${title}</h2><div class="flex gap-2 items-center">${right}</div></div>
+    <p class="wts"><b>WHAT THIS SHOWS</b>${what}</p>${body}
+  </section>`;
+const kpi = (label, value, source, compare, term) => `
+  <div class="bg-panel border border-line rounded-lg p-5 flex flex-col">
+    <div class="text-sm font-semibold text-faint">${label}</div>
+    <div class="text-5xl font-bold mt-2 leading-none">${value}${src(source)}</div>
+    <div class="text-sm mt-3">${compare}</div>
+    <p class="term mt-2">${term}</p>
+  </div>`;
+
+/* ---------- verdict logic ---------- */
+function compareTag(h){
+  const a=st[h], b=base[h];
+  if (!a || !a.n) return tag('neutral','NO COMPLETE EVENTS');
+  const betterWin=a.win>b.win, betterMed=a.median>b.median;
+  /* Fewer than 10 signals is too few to award a green "beats" label. */
+  if (a.n < 10) {
+    if (betterWin && betterMed) return tag('neutral',`AHEAD, ONLY ${a.n} CASES`);
+    if (!betterWin && !betterMed) return tag('bad',`BEHIND, ONLY ${a.n} CASES`);
+    return tag('neutral',`MIXED, ONLY ${a.n} CASES`);
+  }
+  if (betterWin && betterMed) return tag('good','BEATS BASELINE');
+  if (!betterWin && !betterMed) return tag('bad','TRAILS BASELINE');
+  return tag('neutral','MIXED VS BASELINE');
+}
+const t1 = st['250'], b1 = base['250'];
+const worstT1 = Math.min(...ev.tier1.filter(e=>e.mae250!=null).map(e=>e.mae250));
+
+/* ---------- build the page ---------- */
+const header = `
+<header class="flex items-start justify-between border-b border-line pb-4">
+  <div>
+    <h1 class="text-4xl font-bold">0050 Dip-Buying: What Happened After Past Buy Signals</h1>
+    <p class="term mt-1">0050 = an exchange-traded fund that tracks 50 of the largest companies listed in Taiwan.</p>
+    <p class="term">Event study = we mark each day a buy signal fired, then measure what the fund did over the next 1, 2 and 3 years. No selling rule or money management is simulated.</p>
+  </div>
+  <div class="text-right text-sm shrink-0 ml-8">
+    <div>Period studied: <b>${M.study_first}</b>${src('YF')} to <b>${M.price_last}</b>${src('YF')}</div>
+    <div class="mt-1">${M.study_days.toLocaleString('en-US')} trading days${src(CALC_Y)}</div>
+    <div class="mt-2">${TAG_ASSUME} <span class="text-faint">marks anything estimated or chosen by us</span></div>
+  </div>
+</header>
+<p class="term mt-3">Source tags beside numbers: [YF] Yahoo Finance · [TWSE] Taiwan Stock Exchange · [WG] WantGoo · [MDJ] MoneyDJ · [calc …] our arithmetic on that source · [est TWSE] our estimate built from TWSE data.</p>`;
+
+const kpis = `
+<div class="grid grid-cols-6 gap-4 mt-4">
+  ${kpi('Tier 1 buy signals found', ev.tier1.length, CALC_Y, `${t1.n}${src(CALC_Y)} have a full year of results`, 'Tier 1 = a mild dip: 0050 is at least 8% below its 240-day average price. The first day counts; repeats within 250 trading days are ignored.')}
+  ${kpi('Tier 1: up after 1 year', `${Math.round(t1.win*t1.n)} of ${t1.n}`, CALC_Y, `Baseline: ${plainPct(b1.win)}${src(CALC_Y)} ${compareTag('250')}`, 'Baseline = the same measurement if you had bought on every trading day. A signal only adds value if it beats this.')}
+  ${kpi('Tier 1: typical 1-year return', `<span class="${col(t1.median)}">${fmtPct(t1.median)}</span>`, CALC_Y, `Baseline: <span class="${col(b1.median)}">${fmtPct(b1.median)}</span>${src(CALC_Y)}`, 'Typical = the median: half of the results were higher and half were lower. Returns include dividends.')}
+  ${kpi('Tier 1: worst fall after buying', `<span class="neg">${fmtPct(t1.mae_worst)}</span>`, CALC_Y, `Baseline worst: <span class="neg">${fmtPct(b1.mae_worst)}</span>${src(CALC_Y)}`, 'Worst fall = MAE, or Maximum Adverse Excursion: the deepest paper loss from the buy price during that year.')}
+  ${kpi('Tier 2 extreme bottoms', ev.tier2.length, CALC_Y+', est TWSE', `${tag('neutral','SMALL SAMPLE')} ${A()}`, 'Tier 2 = three alarms at once: cheap P/B (price compared with company net assets), 10%+ below the 240-day average, and margin stress (investors who borrowed to buy).')}
+  ${kpi('Tier 3 full capitulation', ev.tier3.length, CALC_Y+', WG', `${tag('neutral','SMALL SAMPLE')} ${A()}`, 'Capitulation = panic selling. Tier 3 = Tier 2 plus heavy foreign net short futures (contracts betting on a fall), or the margin ratio (stock value divided by borrowed money) under 133%.')}
+</div>`;
+
+const dated = (list, shape, fill, r) => list.map(e => {
+  const i = DATA.chart.dates.findIndex(d => d >= e.date);
+  return { t: toT(e.date), y: DATA.chart.tr[i < 0 ? DATA.chart.tr.length-1 : i], shape, fill, r, title: `${e.date}` };
+});
+const prices = DATA.chart.dates.map((d,i)=>[toT(d), DATA.chart.tr[i]]);
+const priceChart = timeChart({ w:1180, h:400, series:[{pts:prices,color:'#8FA9B4',width:2}], label:'0050 total return with signal dates',
+  markers:[...dated(ev.tier1,'circle','#E6EDF0',5),...dated(ev.tier2,'diamond','#FFFFFF',6),...dated(ev.tier3,'triangle','#E6EDF0',7)], fmt:v=>v });
+
+const verdictRows = ['250','500','750'].map((h,i)=>`<div class="flex items-center justify-between py-2 border-b border-line"><span>${['1 year','2 years','3 years'][i]}</span>${compareTag(h)}</div>`).join('');
+const L0 = M.latest;
+const verdict = panel('Result at a glance', 'Whether Tier 1 beat simply buying on any day, plus where today\'s readings stand.', `
+  ${verdictRows}
+  <p class="text-sm mt-4">Tier 1's typical return was above the baseline at all three holding periods, but ${t1.n}${src(CALC_Y)} signals in a rising market is weak evidence. Every possible 3-year start in this period made money (${plainPct(base['750'].win)}${src(CALC_Y)}), so being "up" proves little by itself.</p>
+  <p class="text-sm mt-3">Tier 2 and Tier 3 ${tag('neutral','SMALL SAMPLE')} are reviewed case by case below. We show no win rates for them.</p>
+  <h3 class="text-sm font-semibold text-faint mt-5">Latest readings, ${L0.date}${src('YF')}</h3>
+  <table class="data mt-1">
+    <tr><td>Gap to 240-day average</td><td>${signed(L0.bias,CALC_Y)}</td></tr>
+    <tr><td>Market P/B ${A()}</td><td>${L0.pb.toFixed(2)}${src('est TWSE')}</td></tr>
+    <tr><td>P/B rank in its history ${A()}</td><td>${plainPct(L0.pb_rank)}${src('calc TWSE')}</td></tr>
+    <tr><td>Margin ratio</td><td>${L0.mr.toFixed(1)}%${src('WG')}</td></tr>
+    <tr><td>Foreign net short rank ${A()}</td><td>${plainPct(L0.short_rank)}${src('calc MDJ')}</td></tr>
+  </table>
+  <p class="term mt-2">Rank = the share of past readings at or below today's value. A low P/B rank means cheap versus history; a high short rank means unusually large bets against the market.</p>
+  <div class="mt-3 text-sm">Active today: ${[['Tier 1',L0.tier1],['Tier 2',L0.tier2],['Tier 3',L0.tier3]].map(([n,v])=>`${n} ${tag(v?'good':'neutral',v?'ON':'OFF')}`).join(' ')}<span class="src">[calc YF, TWSE, WG, MDJ]</span></div>
+`, 'col-span-4');
+
+const pricePanel = panel('0050 growth and every buy signal', 'The fund\'s value including dividends, with a marker on each date a signal fired.', `
+  <div class="legend text-sm flex gap-6 mb-2 text-faint">
+    <span>● Tier 1</span><span>◆ Tier 2</span><span>▲ Tier 3</span>
+  </div>
+  ${priceChart}
+  <p class="term mt-1">Value = NT$ per unit after adding back dividends and adjusting for the 2025 split. Source for every value on this chart: [calc YF, TWSE dividends]. Vertical axis starts at 0.</p>
+`, 'col-span-8');
+
+const hrow = (h,label) => {
+  const a=st[h], s=strict[h], b=base[h];
+  const cell=(x,k,fn)=> x&&x.n ? fn(x[k]) : 'n/a';
+  return `<tr><td>${label}</td>
+    <td>${a.n}${src(CALC_Y)}</td><td>${a.n?plainPct(a.win)+src(CALC_Y):'n/a'}</td><td>${plainPct(b.win)}${src(CALC_Y)}</td>
+    <td>${a.n?signed(a.median,CALC_Y):'n/a'}</td><td>${signed(b.median,CALC_Y)}</td>
+    <td>${a.n?signed(a.mean,CALC_Y):'n/a'}</td><td>${signed(b.mean,CALC_Y)}</td>
+    <td>${a.n?signed(a.worst,CALC_Y):'n/a'}</td><td>${a.n?signed(a.mae_mean,CALC_Y):'n/a'}</td><td>${a.n?signed(a.mae_worst,CALC_Y):'n/a'}</td>
+    <td>${s.n}${src(CALC_Y)}</td><td>${s.n?plainPct(s.win)+src(CALC_Y):'n/a'}</td><td>${s.n?signed(s.median,CALC_Y):'n/a'}</td>
+    <td>${compareTag(h)}</td></tr>`;
+};
+const t1Table = panel('Tier 1 results by holding period', 'How Tier 1 signals performed after 1, 2 and 3 years compared with buying on any day.', `
+  <table class="data">
+    <tr><th>Hold</th><th>Signals</th><th>Up %</th><th>Baseline up %</th><th>Median</th><th>Baseline median</th><th>Average</th><th>Baseline average</th><th>Worst result</th><th>Avg worst fall</th><th>Deepest fall</th><th>Non-overlap signals</th><th>Non-overlap up %</th><th>Non-overlap median</th><th>Verdict</th></tr>
+    ${hrow('250','1 year (250 days)')}${hrow('500','2 years (500 days)')}${hrow('750','3 years (750 days)')}
+  </table>
+  <p class="term mt-2">Non-overlap = signals must be at least as far apart as the holding period, so no two results share the same stretch of the market. Baseline overlaps itself and is a reference level only.</p>
+`);
+
+const usable = ev.tier1;
+const eventChart = barChart({ w:1180, h:330, categories:usable.map(e=>e.date.slice(0,7)), label:'1-year return for each Tier 1 signal',
+  groups:[{name:'1-year return', values:usable.map(e=>e.ret250==null?null:+(e.ret250*100).toFixed(1)), colorBySign:true}],
+  hlines:[{y:+(b1.median*100).toFixed(1), color:'#8FA9B4', label:`Baseline median ${(b1.median*100).toFixed(1)}%`}],
+  fmt:v=>`${v}%` });
+const ret = (e,h)=> e[`ret${h}`]==null ? `<span class="text-faint">not yet</span>` : signed(e[`ret${h}`],CALC_Y);
+const t1List = panel('Each Tier 1 signal', 'Every Tier 1 buy date and what happened afterwards.', `
+  ${eventChart}
+  <p class="term mt-1 mb-3">Source for every value on this chart: [calc YF]. The bars include zero; the vertical axis is not cut off.</p>
+  <table class="data">
+    <tr><th>Signal date</th><th>Buy date (next open)</th><th>Gap to 240-day avg</th><th>1 year</th><th>2 years</th><th>3 years</th><th>Worst fall in 1 yr</th><th>Worst fall in 2 yrs</th><th>Worst fall in 3 yrs</th><th>Days to low</th><th>Days to break even</th></tr>
+    ${usable.map(e=>`<tr><td>${e.date}${src('YF')}</td><td>${e.entry_date}${src('YF')}</td><td>${signed(e.bias,CALC_Y)}</td><td>${ret(e,250)}</td><td>${ret(e,500)}</td><td>${ret(e,750)}</td><td>${e.mae250==null?'not yet':signed(e.mae250,CALC_Y)}</td><td>${e.mae500==null?'not yet':signed(e.mae500,CALC_Y)}</td><td>${e.mae750==null?'not yet':signed(e.mae750,CALC_Y)}</td><td>${e.trough_days}${src(CALC_Y)}</td><td>${e.recover_days==null?'not yet':e.recover_days===0?'never below':e.recover_days+src(CALC_Y)}</td></tr>`).join('')}
+  </table>
+`);
+
+function caseTable(list, showRoute){
+  if (!list.length) return `<p class="text-sm">No signals of this tier were found in the period studied.</p>`;
+  return `<table class="data">
+    <tr><th>Signal date</th><th>Buy date</th><th>P/B</th><th>P/B rank</th><th>Gap to avg</th><th>Margin ratio</th><th>Foreign short rank</th>${showRoute?'<th>How it fired</th>':''}<th>1 year</th><th>2 years</th><th>3 years</th><th>Deepest fall</th><th>Days to low</th><th>Days to break even</th></tr>
+    ${list.map(e=>`<tr><td>${e.date}${src('YF')}</td><td>${e.entry_date}${src('YF')}</td>
+      <td>${e.pb==null?'n/a':e.pb.toFixed(2)+src('est TWSE')+A()}</td><td>${e.pb_rank==null?'n/a':plainPct(e.pb_rank)+src('calc TWSE')}</td>
+      <td>${signed(e.bias,CALC_Y)}</td>
+      <td>${e.mr==null?'n/a':e.mr.toFixed(1)+'%'+(e.mr_source==='WantGoo'?src('WG'):src('est TWSE')+A())}</td>
+      <td>${e.short_rank==null?'no data':plainPct(e.short_rank)+src('calc MDJ')}</td>
+      ${showRoute?`<td>${(e.pb_on&&e.bias10_on&&e.margin_on&&e.foreign_on)?tag('neutral','ALL FOUR ALARMS'):tag('neutral','UNDER 133% ONLY')}${e.pb_on?'':' '+tag('bad','NOT CHEAP')}</td>`:''}
+      <td>${ret(e,250)}</td><td>${ret(e,500)}</td><td>${ret(e,750)}</td><td>${signed(e.trough,CALC_Y)}</td><td>${e.trough_days}${src(CALC_Y)}</td><td>${e.recover_days==null?'not yet':e.recover_days===0?'never below':e.recover_days+src(CALC_Y)}</td></tr>`).join('')}
+  </table>`;
+}
+const caseChart = ()=>{ const all=[...ev.tier2.map(e=>({...e,lab:'T2 '+e.date.slice(0,7)})),...ev.tier3.map(e=>({...e,lab:'T3 '+e.date.slice(0,7)}))];
+  if(!all.length) return ''; return barChart({ w:1820, h:280, categories:all.map(e=>e.lab), label:'Deepest fall after each extreme signal', groups:[{name:'Deepest fall within 3 years',values:all.map(e=>+(e.trough*100).toFixed(1)),colorBySign:true}], fmt:v=>`${v}%` })+`<p class="term mt-1">Source for every value on this chart: [calc YF]. Bars start at 0.</p>`; };
+const cases = panel('Tier 2 and Tier 3 case studies', 'Each extreme signal one by one: how much further the fund fell, and how long it took to recover.', `
+  ${caseChart()}
+  <h3 class="font-semibold mt-5 mb-2">Tier 2: extreme bottoms ${tag('neutral','SMALL SAMPLE')}</h3>${caseTable(ev.tier2,false)}
+  <h3 class="font-semibold mt-6 mb-2">Tier 3: full capitulation ${tag('neutral','SMALL SAMPLE')}</h3>${caseTable(ev.tier3,true)}
+  <p class="term mt-2">Break even = the first close back at or above the buy price after the lowest point. "Not yet" means the data ends before it happened.</p>
+`, 'col-span-12', tag('neutral','NO WIN RATES SHOWN'));
+
+const seriesPts = k => DATA.chart.dates.map((d,i)=>[toT(d),DATA.chart[k][i]]);
+const biasChart = timeChart({ w:880,h:250,series:[{pts:seriesPts('bias'),color:'#E6EDF0',width:1.5}],hlines:[{y:-8,color:'#8FA9B4',label:'Tier 1: -8%',left:true},{y:-10,color:'#F2643C',label:'Tier 2: -10%',below:true}],fmt:v=>v+'%',yearStep:2,label:'gap to 240-day average'});
+const pbChart = timeChart({ w:880,h:250,series:[{pts:seriesPts('pb'),color:'#E6EDF0',width:1.5}],hlines:[{y:1.6,color:'#F2B03C',label:'1.6 cheap line'}],fmt:v=>v,yearStep:2,label:'market price to book'});
+const mrW = DATA.chart.mr.filter(p=>!p[2]).map(p=>[toT(p[0]),p[1]]), mrE = DATA.chart.mr.filter(p=>p[2]).map(p=>[toT(p[0]),p[1]]);
+const mrChart = (()=>{ const w=880,h=250,L=70,R=24,T=16,B=34; const ax=axis(0,Math.max(...DATA.chart.mr.map(p=>p[1])),5); const pts=DATA.chart.mr.map(p=>toT(p[0])); const tMin=Math.min(...pts),tMax=Math.max(...pts); const X=t=>L+(t-tMin)/(tMax-tMin)*(w-L-R),Y=v=>T+(ax.hi-v)/(ax.hi-ax.lo)*(h-T-B);
+  let g=''; ax.ticks.forEach(v=>{g+=`<line x1="${L}" x2="${w-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#1E3A45"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end" fill="#8FA9B4" font-size="12">${v}%</text>`;});
+  for(let y=new Date(tMin).getUTCFullYear()+1;y<=new Date(tMax).getUTCFullYear();y+=2){const t=Date.UTC(y,0,1);g+=`<text x="${X(t)}" y="${h-B+18}" text-anchor="middle" fill="#8FA9B4" font-size="12">${y}</text>`;}
+  [[140,'#8FA9B4','140% alarm'],[133,'#F2643C','133% alarm']].forEach(([v,c,l],i)=>{g+=`<line x1="${L}" x2="${w-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${c}" stroke-dasharray="6 5"/><text x="${w-R-4}" y="${Y(v)+(i?15:-5)}" text-anchor="end" fill="${c}" font-size="12">${l}</text>`;});
+  mrE.forEach(p=>{g+=`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.4" fill="#F2B03C"/>`;}); let d=''; let prev=null; mrW.forEach(p=>{d+=(prev==null?'M':'L')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)+' ';prev=p;}); g+=`<path d="${d}" fill="none" stroke="#E6EDF0" stroke-width="1.5"/>`;
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="margin ratio history">${g}</svg>`; })();
+const nsChart = timeChart({ w:880,h:250,series:[{pts:DATA.chart.net_short.map(p=>[toT(p[0]),p[1]]),color:'#E6EDF0',width:1.5}],fmt:v=>(v/1000)+'k',label:'foreign net short contracts'});
+
+const indicators = panel('The four alarm signals over time', 'The history of each measurement used to decide whether a signal fired.', `
+  <div class="grid grid-cols-2 gap-6">
+    <div><h3 class="font-semibold">Gap to 240-day average</h3><p class="term">How far the price sits above or below its average of the last 240 trading days.</p>${biasChart}<p class="term">Every value: [calc YF]. The axis includes 0 and also shows negative values.</p></div>
+    <div><h3 class="font-semibold">Market P/B ${A()}</h3><p class="term">Monthly exchange figure rolled forward daily using index moves.</p>${pbChart}<p class="term">Every value: [est TWSE, YF]. Vertical axis starts at 0.</p></div>
+    <div><h3 class="font-semibold">Market margin ratio</h3><p class="term">White line = published by WantGoo. <span style="color:var(--assume)">Yellow dots = our estimate</span>, only on days the rules needed it.</p>${mrChart}<p class="term">Line: [WG]. Dots: [est TWSE] ${A()}. Vertical axis starts at 0.</p></div>
+    <div><h3 class="font-semibold">Foreign net short futures</h3><p class="term">Foreign investors' Taiwan index futures: short contracts minus long contracts. Above 0 = net betting on a fall.</p>${nsChart}<p class="term">Every value: [MDJ]. The axis includes 0 and also shows negative values.</p></div>
+  </div>
+`);
+
+const calib = panel('How good is the margin ratio estimate?', 'Our estimate compared with WantGoo\'s published figure on days where both exist.', `
+  <div class="grid gap-6 items-center" style="grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)">
+    <div>${scatter({w:620,h:360,pts:C.points.map(p=>[p[1],p[2]]),label:'estimate versus WantGoo'})}<p class="term">Dots on the dashed line would be a perfect match. Each dot: x [est TWSE], y [WG]. Both axes start at 0.</p></div>
+    <table class="data">
+      <tr><td>Days compared</td><td>${C.n}${src('calc TWSE, WG')}</td></tr>
+      <tr><td>Average gap before adjustment</td><td>${C.raw_mean_gap.toFixed(3)} pts${src('calc TWSE, WG')}</td></tr>
+      <tr><td>Average gap after adjustment</td><td>${C.mean_abs_error.toFixed(3)} pts${src('calc TWSE, WG')}</td></tr>
+      <tr><td>Largest gap after adjustment</td><td>${C.max_abs_error.toFixed(3)} pts${src('calc TWSE, WG')}</td></tr>
+      <tr><td>Fit quality (R², 1.00 = perfect)</td><td>${C.r2.toFixed(4)}${src('calc TWSE, WG')}</td></tr>
+      <tr><td>Adjustment used ${A()}</td><td style="white-space:normal">WantGoo = ${C.intercept.toFixed(3)} + ${C.slope.toFixed(4)} × estimate<br>${src('calc TWSE, WG')}</td></tr>
+      <tr><td>Days without a usable estimate</td><td>${C.failed_days.length}${src('TWSE')}</td></tr>
+    </table>
+  </div>
+  <p class="term mt-2">R² = how closely one series follows the other. The check only covers 2021 onward; a good match there does not prove accuracy for 2011–2021.</p>
+`, 'col-span-7');
+
+const rules = panel('Signal rules', 'The exact test each buy signal had to pass.', `
+  <table class="data">
+    <tr><th>Tier</th><th style="text-align:left">Condition</th></tr>
+    <tr><td>Tier 1</td><td style="text-align:left;white-space:normal">Gap to 240-day average is −8% or lower.</td></tr>
+    <tr><td>Tier 2</td><td style="text-align:left;white-space:normal">Cheap (P/B rank 25% or less, or P/B under 1.6) AND gap −10% or lower AND margin alarm (index down 8%+ in 20 days while the margin ratio rises, or margin ratio under 140%).</td></tr>
+    <tr><td>Tier 3</td><td style="text-align:left;white-space:normal">Tier 2 AND foreign net short rank 85%+, OR margin ratio under 133%.</td></tr>
+    <tr><td>Each signal</td><td style="text-align:left;white-space:normal">First day the test turns on. Later triggers within 250 trading days are ignored. Buy at next day's open.</td></tr>
+  </table>
+  <p class="term mt-2">The thresholds above were set by the strategy owner before this test and were not tuned to the results.</p>
+`, 'col-span-5');
+
+const assumptions = [
+ ['P/B uses the whole market, not 0050','0050 has no published P/B, so the TWSE "market" figure is used instead.'],
+ ['Daily P/B is estimated','TWSE publishes month-end P/B only. Each day = latest published P/B × index today ÷ index on that month-end.'],
+ ['P/B publication timing','A month-end figure is used only from the 7th trading day of the next month, when TWSE releases it.'],
+ ['P/B rank window','Uses all history from 2007 (minimum 36 months), then a rolling 10 years once available.'],
+ ['"Market down 8%"','Index close at least 8% below its highest close in the last 20 trading days.'],
+ ['"Margin ratio recovering"','Today\'s ratio is higher than the previous trading day\'s.'],
+ ['Margin ratio before 2021-09-10','Estimated as sum of (margin lots × 1000 × close) ÷ total margin loans, listed market only, then adjusted with the fit shown in the estimate panel.'],
+ ['Margin ratio days fetched','Before 2021-09-10 the estimate exists only on days 0050 is 8%+ below its 240-day average, plus the day before. Other days are treated as "no alarm".'],
+ ['Foreign short measure','Foreign and mainland investors, Taiwan index futures only, short minus long open contracts. Rank uses 756 trading days. Net long days never count.'],
+ ['Foreign shorts are a bonus','They can only lift Tier 2 to Tier 3. They cannot create a signal alone.'],
+ ['Signal spacing','First trigger plus a 250-trading-day gap. The condition must switch off and on again to count.'],
+ ['Buy price and end price','Buy at the next trading day\'s open. Measure at the close 250, 500 or 750 trading days after the signal.'],
+ ['Worst fall uses intraday lows','MAE uses the lowest price of each day, adjusted for dividends.'],
+ ['No trading costs','Results ignore fees, taxes and slippage (getting a slightly worse price than the one quoted).'],
+ ['Price repairs','Prices before 2014-01-02 are divided by 4 and official TWSE dividends replace missing or wrong Yahoo dividends (2009–2014).'],
+];
+const assumePanel = panel('Assumptions', 'Everything we had to estimate or decide ourselves in order to run this test.', `
+  <div class="grid grid-cols-3 gap-x-8 gap-y-3">${assumptions.map(([a,b])=>`<div class="text-sm"><div>${TAG_ASSUME} <b>${a}</b></div><div class="text-faint mt-1">${b}</div></div>`).join('')}</div>
+`, 'col-span-12', TAG_ASSUME);
+
+const sources = panel('Data sources', 'Where each dataset came from and how much of it was usable.', `
+  <table class="data">
+    <tr><th>Data</th><th style="text-align:left">Source</th><th>From</th><th>To</th><th>Amount</th><th style="text-align:left">Notes</th></tr>
+    <tr><td>0050 prices</td><td style="text-align:left">Yahoo Finance</td><td>${M.price_first}${src('YF')}</td><td>${M.price_last}${src('YF')}</td><td>${M.audit.yahoo_rows.toLocaleString('en-US')} rows${src('YF')}</td><td style="text-align:left;white-space:normal">${M.audit.null_rows_removed}${src(CALC_Y)} empty and ${M.audit.zero_volume_rows_removed}${src(CALC_Y)} no-trade rows removed; ${M.audit.zero_open_or_low_rows_repaired}${src(CALC_Y)} rows with a zero open or low repaired using that day's close ${A()};${M.audit.rows_divided_by_4.toLocaleString('en-US')}${src(CALC_Y)} rows split-adjusted.</td></tr>
+    <tr><td>Market P/B</td><td style="text-align:left">TWSE monthly report</td><td>${M.pb_first}${src('TWSE')}</td><td>${M.pb_last}${src('TWSE')}</td><td>${M.pb_months} months${src('TWSE')}</td><td style="text-align:left;white-space:normal">Files with no market row: ${M.pb_no_market_row.join(', ')||'none'}${src('TWSE')}. Rank starts ${M.pb_rank_first}${src('calc TWSE')}.</td></tr>
+    <tr><td>Margin ratio</td><td style="text-align:left">WantGoo</td><td>${M.wantgoo_first}${src('WG')}</td><td>${M.wantgoo_last}${src('WG')}</td><td>${M.wantgoo_days.toLocaleString('en-US')} days${src('WG')}</td><td style="text-align:left;white-space:normal">Site offers no earlier history.</td></tr>
+    <tr><td>Margin ratio (earlier)</td><td style="text-align:left">Estimated from TWSE ${A()}</td><td colspan="2">Before ${M.wantgoo_first}${src('WG')}</td><td>${M.estimated_days} days${src('est TWSE')}</td><td style="text-align:left;white-space:normal">Stock-level margin balances and closing prices.</td></tr>
+    <tr><td>Foreign futures</td><td style="text-align:left">MoneyDJ</td><td>${M.foreign_first}${src('MDJ')}</td><td>${M.wantgoo_last}${src('MDJ')}</td><td>2,000 days${src('MDJ')}</td><td style="text-align:left;white-space:normal">Rank needs 756 days, so it starts ${M.foreign_rank_first}${src('calc MDJ')}.</td></tr>
+  </table>
+`);
+
+const limits = [
+ `Very few independent signals. Tier 1 has ${ev.tier1.length}${src(CALC_Y)} and Tiers 2 and 3 have ${ev.tier2.length}${src(CALC_Y)} and ${ev.tier3.length}${src(CALC_Y)}. Before testing, about 15–20 Tier 1 signals were expected ${A()}; percentages from this few events can change a lot with one extra event.`,
+ `One market era. The test starts in ${M.study_first.slice(0,4)}${src('YF')}, so it misses the 2008 crash, and the period was a strong long-term rise for Taiwan's largest stocks. Past recoveries may not repeat.`,
+ `Overlapping results. Even with a 250-day gap, 2-year and 3-year results share parts of the same market move. The non-overlap columns reduce this but leave even fewer signals.`,
+ `Most early margin data is estimated ${A()}. Only ${M.wantgoo_first}${src('WG')} onward is published. Earlier Tier 2 and Tier 3 calls rely on our estimate, checked only against later years. The close match shows we reproduce WantGoo's method; it does not show that this method equals the official whole-account ratio, which is not published as a history.`,
+ `The ${ev.tier3[0].date}${src('YF')} Tier 3 signal rests on an estimated margin ratio of ${ev.tier3[0].mr.toFixed(1)}%${src('est TWSE')}${A()}, only just under the 133% line. A small estimation error would remove or move it.`,
+ `Foreign short data starts late. Its rank exists only from ${M.foreign_rank_first}${src('calc MDJ')}, so earlier Tier 3 signals could only fire through the 133% rule.`,
+ `P/B is monthly and market-wide ${A()}. It is not 0050's own P/B, and daily values are approximations. The 10-year window only fills up around ${M.pb_rolling_full_from||'2017'}${src('calc TWSE')}.`,
+ `The strategy's money ladder was not tested. This study does not simulate investing 30%, 40% and 30%, holding cash, or any exit, and it ignores taxes and fees.`,
+ `Hindsight in the design. The thresholds came from a person who already knew about past crashes, which can make them look better on old data than they will be in the future.`,
+ `Yahoo's early 2009 prices contain unusual jumps on very low volume. They only affect the first 240-day average and are not used for any measured return.`,
+ `Third-party sites can revise or remove data. WantGoo and MoneyDJ figures come from their public web pages, not an official data feed.`,
+];
+const limitsPanel = panel('LIMITATIONS', 'Why these results should be treated with caution.', `
+  <ol class="grid grid-cols-2 gap-x-10 gap-y-3 list-decimal pl-5 text-[15px]">${limits.map(x=>`<li>${x}</li>`).join('')}</ol>
+`, 'col-span-12', tag('bad','READ BEFORE USING'));
+
+document.getElementById('app').innerHTML = header + kpis + `
+  <div class="grid grid-cols-12 gap-4 mt-4">
+    ${pricePanel}${verdict}${t1Table}${t1List}${cases}${indicators}${calib}${rules}${assumePanel}${sources}${limitsPanel}
+  </div>
+  <footer class="term mt-6 pb-4">Research on historical data only. Not investment advice.</footer>`;
+</script>
+</body>
+</html>

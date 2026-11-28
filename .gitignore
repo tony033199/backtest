@@ -1,0 +1,15 @@
+# Python virtual environments (one per machine, never shared)
+.venv/
+__pycache__/
+*.pyc
+
+# Nightly scan output: per-machine, contains the email text
+scans/
+
+# Packaging leftovers and local tool folders
+*.zip
+*.tmp
+.claude/
+.agents/
+.DS_Store
+Thumbs.db
